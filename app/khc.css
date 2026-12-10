@@ -158,3 +158,23 @@ blockquote{margin:0;font-style:italic;overflow-wrap:anywhere}
 .rv h3{font-size:17px;font-weight:600;overflow-wrap:anywhere}
 .rv .hd{display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center}
 .rv p{margin:0}
+
+/* Ask view */
+.askview{max-width:880px}
+.askpanel{gap:12px}
+.askhead{display:flex;justify-content:space-between;align-items:flex-start;gap:12px}
+.chat{display:flex;flex-direction:column;gap:14px;min-height:120px}
+.chat .empty{color:var(--muted);font-size:15px;padding:18px 0}
+.msg{max-width:92%;padding:10px 14px;border-radius:12px;line-height:1.5;white-space:pre-wrap}
+.msg.user{align-self:flex-end;background:var(--accent-soft);border:1px solid var(--line)}
+.msg.bot{align-self:flex-start;background:var(--sunk);border:1px solid var(--line);white-space:normal}
+.msg.bot .txt{white-space:pre-wrap}
+.msg.bot.notfound{border-left:4px solid var(--major)}
+.msg.bot.error{border-left:4px solid var(--crit)}
+.msg .cites{margin-top:10px;display:flex;flex-direction:column;gap:8px}
+.msg .cite{font-size:13.5px;border-left:3px solid var(--accent);padding:2px 0 2px 10px}
+.msg .cite q{display:block;color:var(--fg);font-style:italic;margin-top:2px}
+.msg .cite .n{font-family:var(--mono);color:var(--accent);margin-right:4px}
+.msg .thinking{color:var(--muted)}
+.askform{display:flex;gap:10px;align-items:flex-end}
+.askform textarea{flex:1;min-height:52px;resize:vertical;border:1px solid var(--line);border-radius:8px;padding:8px 10px;background:var(--surface);min-width:0}

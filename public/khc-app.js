@@ -723,9 +723,113 @@ function renderTab(r){
 }
 function setView(v){
   state.view = v;
-  ["library","check"].forEach(k => { $(`#view-${k}`).hidden = k !== v; $(`#nav-${k}`).setAttribute("aria-selected", String(k===v)); });
+  ["library","check","ask"].forEach(k => { $(`#view-${k}`).hidden = k !== v; $(`#nav-${k}`).setAttribute("aria-selected", String(k===v)); });
   try { history.replaceState(null, "", "#" + v); } catch {}
 }
+
+
+/* ---------- ask (answers from the library, with cited passages) ---------- */
+const chat = { turns:[], busy:false, idx:null, key:"", ctl:null };
+const SMALL_LIBRARY = 40000;   // characters: below this, every passage is sent; above it, only the best matches
+async function askIndex(){
+  const docs = state.library.filter(isActive);
+  const key = docs.map(d => d.id).sort().join(",");
+  if (chat.idx && chat.key === key) return chat.idx;
+  const full = await Promise.all(docs.map(async d => ({...d, text: await getText(d.id)})));
+  chat.idx = { idx: buildIndex(full), docs: full, chars: full.reduce((n,d)=>n+d.text.length,0) }; chat.key = key;
+  return chat.idx;
+}
+function pickPassages(ix, query){
+  const { idx } = ix;
+  if (ix.chars <= SMALL_LIBRARY) return idx.chunks.slice();
+  const v = idx.vec(query);
+  const ranked = idx.chunks.map((c,i) => ({c, i, s:cos(v,c.vec)})).filter(x => x.s > 0.02).sort((a,b)=>b.s-a.s);
+  const keep = new Map();
+  ranked.slice(0,10).forEach((x,rank) => {
+    keep.set(x.i, x.c);
+    if (rank < 3) [x.i-1, x.i+1].forEach(j => { const n = idx.chunks[j]; if (n && n.doc === x.c.doc) keep.set(j, n); });
+  });
+  let total = 0; const out = [];
+  for (const [i,c] of [...keep.entries()].sort((a,b)=>a[0]-b[0])){ if (total + c.text.length > 16000) break; total += c.text.length; out.push(c); }
+  return out;
+}
+function askPrompt(question, passages, docs, history){
+  const byId = new Map(docs.map(d => [d.id, d]));
+  const hist = history.length ? "Conversation so far (for context only; facts must still come from the passages):\n" + history.map(t => (t.role==="user"?"User: ":"Assistant: ") + clip(t.text, 600)).join("\n") + "\n\n" : "";
+  const ps = passages.map((c,i) => `[P${i+1}] from ${docLine(byId.get(c.doc) || {title:c.doc})}\n${c.text}`).join("\n\n");
+  return `You answer questions about an organisation using ONLY the passages below, taken from its document library.
+Rules:
+- Use only facts stated in the passages. Never use outside knowledge or guess.
+- If the passages do not answer the question, set status to "not_found" and say briefly what the library does not cover.
+- If the passages answer only part of it, set status to "partial" and say what is missing.
+- If documents disagree, say so, give each version with its document title and date, and point out which is newer.
+- Be concise: plain English, at most about 150 words. Do not mention "passages" or passage numbers in the answer text.
+- Cite every passage you relied on, with a short exact quote (under 25 words) copied from that passage.
+
+${hist}Question: ${question}
+
+Passages:
+${ps}
+
+Reply with JSON only, in this shape:
+{"status":"answered"|"partial"|"not_found","answer":"...","citations":[{"passage":"P1","quote":"exact words from P1"}]}`;
+}
+const ASK_ERRORS = { rate_limited:"The AI service is busy or today's allowance has been used. Try again later.", not_granted:"Your session has expired. Sign in again to keep asking questions.", quota_exceeded:"Today's AI allowance has been used. Try again tomorrow.", cancelled:"Stopped." };
+async function askQuestion(question){
+  question = question.trim(); if (!question || chat.busy) return;
+  if (!state.library.some(isActive)){ toast("Add or approve documents in the library first."); return; }
+  const sample = await use("sample");
+  if (!sample){ toast("The AI service is not available."); return; }
+  const history = chat.turns.filter(t => !t.error).slice(-4);
+  chat.turns.push({role:"user", text:question});
+  const bot = {role:"bot", pending:true, text:""}; chat.turns.push(bot);
+  chat.busy = true; renderChat();
+  try {
+    const ix = await askIndex();
+    const prevQ = [...history].reverse().find(t => t.role==="user")?.text || "";
+    const query = wordCount(question) < 8 && prevQ ? question + " " + prevQ : question;
+    const passages = pickPassages(ix, query);
+    if (!passages.length){ Object.assign(bot, {status:"not_found", text:"I couldn't find anything in the library about that."}); return; }
+    chat.ctl = new AbortController();
+    const r = await sample.json(askPrompt(question, passages, ix.docs, history), {signal: chat.ctl.signal, cache:false});
+    const byId = new Map(ix.docs.map(d => [d.id, d]));
+    const seen = new Set();
+    const cites = (Array.isArray(r?.citations) ? r.citations : []).map(c => {
+      const n = parseInt(String(c?.passage||"").replace(/\D/g,""),10); const p = passages[n-1]; if (!p) return null;
+      const ok = verified(c.quote, p.text); const k = p.id + "|" + (ok ? norm(c.quote) : "");
+      if (seen.has(k)) return null; seen.add(k);
+      const d = byId.get(p.doc) || {};
+      return { title:d.title || "Untitled", date:d.date, quote: ok ? String(c.quote).trim() : clip(p.text, 220) };
+    }).filter(Boolean);
+    const status = ["answered","partial","not_found"].includes(r?.status) ? r.status : "answered";
+    if (!r || typeof r.answer !== "string" || !r.answer.trim()) throw Object.assign(new Error("The AI service returned an empty answer. Try asking again."), {code:"upstream_error"});
+    Object.assign(bot, {status, text:r.answer.trim(), cites: status === "not_found" ? [] : cites});
+  } catch(e){
+    Object.assign(bot, {error:true, text: ASK_ERRORS[e?.code] || e?.message || "Something went wrong. Try asking again."});
+  } finally {
+    bot.pending = false; chat.busy = false; chat.ctl = null; renderChat();
+  }
+}
+function renderChat(){
+  const box = $("#chat"); if (!box) return;
+  const n = state.library.filter(isActive).length;
+  $("#askScope").textContent = n ? `Answers come only from the ${n} approved document${n===1?"":"s"} in your library, with the passages they rely on.` : "Add or approve documents in the library, then ask questions about them here.";
+  $("#askBtn").disabled = chat.busy || !n || !state.db; $("#askInput").disabled = !n || !state.db;
+  $("#askClear").hidden = !chat.turns.length || chat.busy;
+  if (!chat.turns.length){ box.innerHTML = `<p class="empty">${n ? "Ask anything the documents should answer, such as a policy, a figure or a process. Follow-up questions keep the context of the conversation." : "There is nothing to ask about yet."}</p>`; return; }
+  box.innerHTML = chat.turns.map(t => {
+    if (t.role === "user") return `<div class="msg user">${esc(t.text)}</div>`;
+    if (t.pending) return `<div class="msg bot"><span class="thinking">Looking through your documents…</span></div>`;
+    const cls = t.error ? "error" : t.status === "not_found" ? "notfound" : "";
+    const lead = t.status === "partial" ? `<div class="hd" style="margin-bottom:6px">${chip("major","Partly answered")}</div>` : t.status === "not_found" ? `<div class="hd" style="margin-bottom:6px">${chip("major","Not in the library")}</div>` : "";
+    const cites = t.cites?.length ? `<div class="cites">${t.cites.map((c,i)=>`<div class="cite"><span class="n">[${i+1}]</span><strong>${esc(c.title)}</strong> <span class="hint">· ${esc(fmtDate(c.date))}</span><q>${esc(c.quote)}</q></div>`).join("")}</div>` : "";
+    return `<div class="msg bot ${cls}">${lead}<div class="txt">${esc(t.text)}</div>${cites}</div>`;
+  }).join("");
+  box.lastElementChild?.scrollIntoView({block:"nearest", behavior:"smooth"});
+}
+$("#askForm").addEventListener("submit", e => { e.preventDefault(); const v = $("#askInput").value; if (!v.trim() || chat.busy) return; $("#askInput").value = ""; askQuestion(v); });
+$("#askInput").addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing){ e.preventDefault(); $("#askForm").requestSubmit(); } });
+$("#askClear").addEventListener("click", () => { chat.ctl?.abort(); chat.turns = []; renderChat(); $("#askInput").focus(); });
 
 /* ---------- events ---------- */
 const fi = $("#fileInput"), drop = $("#drop");
@@ -805,8 +909,8 @@ $("#stopBtn").addEventListener("click", () => ctl?.abort());
 /* ---------- start ---------- */
 $("#asOf").value = todayISO();
 { const n = document.getElementById("storageNote"); if (n) n.textContent = window.__KHC?.mode === "server" ? "Your documents are stored on the server, private to your account, so you can reach them from any device." : "Your documents stay in this browser on this device. Short passages are sent to the AI service only while a check runs."; }
-setView(location.hash === "#check" ? "check" : "library");
-renderLibrary(); renderResults(); renderHistory(); renderCheckScope();
+setView(location.hash === "#check" ? "check" : location.hash === "#ask" ? "ask" : "library");
+renderLibrary(); renderResults(); renderHistory(); renderCheckScope(); renderChat();
 (async () => {
   const db = await use("db");
   if (!db){ $("#blocked").hidden = false; $("#drop").style.pointerEvents = "none"; $("#pasteBtn").disabled = true; renderCheckScope(); return; }
@@ -815,7 +919,7 @@ renderLibrary(); renderResults(); renderHistory(); renderCheckScope();
   db.collection("library").orderBy("addedAt","desc").onSnapshot(snap => {
     state.library = snap.docs.map(d => ({id:d.id, ...d.data()}));
     if (!state.draft) $("#addTitle").textContent = state.library.length ? "Add another document" : "Add a document";
-    renderLibrary(); renderCheckScope(); if (state.report) renderResults();
+    renderLibrary(); renderCheckScope(); renderChat(); if (state.report) renderResults();
   }, err => { const b = $("#blocked"); b.hidden = false; const m = err && (err.message || err.code); if (m) b.textContent = "Your document library could not be opened. Reload the page or sign in again. (Details: " + m + ")"; console.error("Library error", err); });
   db.collection("reports").orderBy("createdAt","desc").limit(20).onSnapshot(snap => {
     state.reports = snap.docs.map(d => ({id:d.id, ...d.data()}));
