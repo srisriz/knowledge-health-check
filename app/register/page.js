@@ -26,7 +26,17 @@ export default function RegisterPage() {
       options: { emailRedirectTo: `${location.origin}/auth/confirm?next=/app`, data: { storage_mode: mode } },
     });
     setBusy(false);
-    if (error) { setError(/password/i.test(error.message) ? error.message : "We couldn't create the account. Check the email address and try again."); return; }
+    if (error) {
+      const m = String(error.message || "");
+      let friendly = "We couldn't create the account.";
+      if (/not authori[sz]ed/i.test(m)) friendly = "The email service isn't set up to send to this address yet.";
+      else if (/sending.*email|smtp/i.test(m)) friendly = "The account was refused because the verification email couldn't be sent.";
+      else if (/rate limit|too many/i.test(m)) friendly = "Too many emails were sent recently. Wait a few minutes and try again.";
+      else if (/signups? not allowed|disabled/i.test(m)) friendly = "New sign-ups are switched off for this service.";
+      else if (/password/i.test(m)) friendly = m;
+      setError(friendly === m ? m : `${friendly} (Details: ${m || "status " + (error.status || "unknown")})`);
+      return;
+    }
     setSent(true);
   }
 
