@@ -6,7 +6,7 @@ const PROTECTED = ["/app", "/settings", "/api/ai", "/file"];
 const AUTH_PAGES = ["/login", "/register"];
 
 export async function middleware(request) {
-  if (!supabaseConfigured) return NextResponse.next();
+  if (!supabaseConfigured) return NextResponse.next();   // pages then explain that setup isn't finished
   let response = NextResponse.next({ request });
   const supabase = createServerClient(SUPABASE_URL, SUPABASE_KEY, {
     cookies: {
@@ -18,7 +18,9 @@ export async function middleware(request) {
       },
     },
   });
-  const { data: { user } } = await supabase.auth.getUser();
+  let user = null;
+  try { ({ data: { user } } = await supabase.auth.getUser()); }
+  catch (e) { console.error("auth check failed:", e?.message); }
   const path = request.nextUrl.pathname;
 
   if (!user && PROTECTED.some(p => path === p || path.startsWith(p + "/"))) {
