@@ -13,6 +13,9 @@ create table if not exists public.kv_docs (
 );
 create index if not exists kv_docs_parent_idx on public.kv_docs (user_id, parent);
 alter table public.kv_docs enable row level security;
+-- Newer Supabase projects don't expose new tables to signed-in users automatically.
+grant select, insert, update, delete on public.kv_docs to authenticated;
+revoke all on public.kv_docs from anon;
 
 drop policy if exists "kv_docs: read own"   on public.kv_docs;
 drop policy if exists "kv_docs: insert own" on public.kv_docs;
@@ -31,6 +34,8 @@ create table if not exists public.ai_usage (
   primary key (user_id, day)
 );
 alter table public.ai_usage enable row level security;
+grant select on public.ai_usage to authenticated;
+revoke all on public.ai_usage from anon;
 drop policy if exists "ai_usage: read own" on public.ai_usage;
 create policy "ai_usage: read own" on public.ai_usage for select to authenticated using (auth.uid() = user_id);
 

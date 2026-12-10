@@ -816,7 +816,7 @@ renderLibrary(); renderResults(); renderHistory(); renderCheckScope();
     state.library = snap.docs.map(d => ({id:d.id, ...d.data()}));
     if (!state.draft) $("#addTitle").textContent = state.library.length ? "Add another document" : "Add a document";
     renderLibrary(); renderCheckScope(); if (state.report) renderResults();
-  }, () => { $("#blocked").hidden = false; });
+  }, err => { const b = $("#blocked"); b.hidden = false; const m = err && (err.message || err.code); if (m) b.textContent = "Your document library could not be opened. Reload the page or sign in again. (Details: " + m + ")"; console.error("Library error", err); });
   db.collection("reports").orderBy("createdAt","desc").limit(20).onSnapshot(snap => {
     state.reports = snap.docs.map(d => ({id:d.id, ...d.data()}));
     if (!state.report && state.reports[0]?.report){ state.report = state.reports[0].report; state.reportId = state.reports[0].id; renderResults(); }
